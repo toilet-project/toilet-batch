@@ -25,7 +25,11 @@ public final class GrowthLedger {
                         int bronzeXp, int silverXp, int goldXp, int bronzeFacilities,
                         int silverFacilities, int goldFacilities, int silverPercent, int goldPercent) { }
     public record Policy(Rules rules, List<Target> targets) { }
-    public record Review(String key, long toiletId, String sigunguCode) { }
+    public record Review(String key, long toiletId, String sigunguCode, boolean retentionOnly) {
+        public Review(String key, long toiletId, String sigunguCode) {
+            this(key,toiletId,sigunguCode,false);
+        }
+    }
     public record Award(long id, String kind, String key, String version, int amount,
                         boolean active, LocalDateTime awardedAt) { }
     public record AwardSpec(String kind, String key, String version, int amount) {
@@ -78,11 +82,33 @@ public final class GrowthLedger {
         return new Policy(rules,List.copyOf(targets));
     }
 
+    private static final String PRIVATE_EVIDENCE = """
+                AND (t.visibility_status='VISIBLE' OR EXISTS (
+                    SELECT 1 FROM toilet_private_access p
+                    JOIN toilet_visibility_event v ON v.toilet_id=p.toilet_id AND v.action='HIDE_PRIVATE'
+                        AND v.previous_version+1=p.visibility_version
+                    JOIN growth_review_evidence e ON e.user_id=p.user_id AND e.toilet_id=p.toilet_id
+                    WHERE p.toilet_id=t.toilet_id AND p.visibility_version=t.visibility_version
+                      AND t.visibility_version>0
+                      AND v.event_id=t.hidden_event_id AND p.user_id=r.author_user_id
+                      AND e.review_key=r.review_key AND r.created_at<=e.created_at
+                      AND r.created_at<v.occurred_at AND e.created_at<v.occurred_at
+                ))
+                """;
+
     public static List<Review> eligibleReviews(JdbcTemplate jdbc,long userId) {
+        // Old restore snapshots predate private access. Only query its schema for a
+        // private candidate, and recheck every condition together before returning it.
+        List<Review> candidates=readReviews(jdbc,userId,"");
+        return candidates.stream().anyMatch(Review::retentionOnly)
+                ? readReviews(jdbc,userId,PRIVATE_EVIDENCE) : candidates;
+    }
+
+    private static List<Review> readReviews(JdbcTemplate jdbc,long userId,String evidenceFilter) {
         return jdbc.query("""
-                SELECT r.review_key,r.toilet_id,canonical.sigungu_code
+                SELECT r.review_key,r.toilet_id,canonical.sigungu_code,t.visibility_status='HIDDEN_PRIVATE'
                 FROM toilet_review r
-                JOIN toilet t ON t.toilet_id=r.toilet_id AND t.visibility_status='VISIBLE'
+                JOIN toilet t ON t.toilet_id=r.toilet_id AND t.visibility_status IN ('VISIBLE','HIDDEN_PRIVATE')
                 LEFT JOIN current_toilet_region rg ON rg.toilet_id=r.toilet_id
                     AND rg.status='VERIFIED'
                 LEFT JOIN region_sigungu_reference source_ref ON source_ref.sigungu_code=rg.sigungu_code
@@ -103,8 +129,10 @@ public final class GrowthLedger {
                               WHERE s.review_id=r.review_id AND s.user_id=r.author_user_id)
                   AND r.satisfaction BETWEEN 1 AND 5 AND r.cleanliness BETWEEN 1 AND 5
                   AND r.paper_available IS NOT NULL
+                  %s
                 ORDER BY r.created_at,r.review_id
-                """, (rs, i) -> new Review(rs.getString(1),rs.getLong(2),rs.getString(3)),userId);
+                """.formatted(evidenceFilter), (rs, i) -> new Review(rs.getString(1),rs.getLong(2),
+                rs.getString(3),rs.getBoolean(4)),userId);
     }
 
     public static Projection project(JdbcTemplate jdbc,long userId,Policy policy) {
@@ -185,9 +213,16 @@ public final class GrowthLedger {
         return reconcile(jdbc,userId,policy,projection,reason,clock,grantMissing);
     }
 
+    // A private review can sustain an existing award, never create one, even
+    // indirectly by completing a district or medal threshold.
+    private static Map<String,AwardSpec> grantableAwards(Projection projection,Policy policy) {
+        if(projection.reviews().stream().noneMatch(Review::retentionOnly)) return projection.awards();
+        return project(projection.reviews().stream().filter(r->!r.retentionOnly()).toList(),policy).awards();
+    }
+
     public static Forecast forecast(JdbcTemplate jdbc,long userId,Policy policy) {
         Projection projection=project(jdbc,userId,policy);
-        Map<String,AwardSpec> pending=new HashMap<>(projection.awards());
+        Map<String,AwardSpec> pending=new HashMap<>(grantableAwards(projection,policy));
         Map<String,Projection> byVersion=new HashMap<>();
         byVersion.put(policy.rules().version(),projection);
         long expected=0;int count=0;
@@ -242,7 +277,7 @@ public final class GrowthLedger {
         }
         for(String key:revokedKeys) active.remove(key);
         if(grantMissing) {
-            for(AwardSpec spec:projection.awards().values()) {
+            for(AwardSpec spec:grantableAwards(projection,policy).values()) {
                 if(active.containsKey(spec.identity())) continue;
                 insertAward(jdbc,userId,spec,now,safeReason(reason));
                 earned++;
@@ -280,7 +315,7 @@ public final class GrowthLedger {
             jdbc.update("DELETE FROM growth_review_evidence WHERE user_id=? AND review_key=?",userId,key);
         if(addMissing) {
             Set<String> present=new HashSet<>(existing);
-            for(Review review:reviews) if(present.add(review.key()))
+            for(Review review:reviews) if(!review.retentionOnly() && present.add(review.key()))
                 jdbc.update("INSERT INTO growth_review_evidence(review_key,user_id,toilet_id,created_at) VALUES(?,?,?,?)",
                         review.key(),userId,review.toiletId(),now);
         }
