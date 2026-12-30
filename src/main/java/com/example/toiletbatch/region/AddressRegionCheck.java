@@ -14,12 +14,16 @@ public final class AddressRegionCheck {
             List.of("전북특별자치도", "전라북도", "전북"), List.of("전라남도", "전남"),
             List.of("경상북도", "경북"), List.of("경상남도", "경남"), List.of("제주특별자치도", "제주도", "제주"));
 
+    public static String canonicalProvince(String name) {
+        return ALIASES.stream().filter(a -> a.contains(name)).map(List::getFirst).findFirst().orElse(name);
+    }
+
     public Check check(String address, Region region) {
         if (address == null || address.isBlank()) return Check.UNKNOWN;
         String text = address.strip().replaceAll("(?U)\\s+", " ").strip();
         String first = text.split(" ", 2)[0];
-        String canonical = ALIASES.stream().filter(a -> a.contains(first)).map(List::getFirst).findFirst().orElse(first);
-        String expected = ALIASES.stream().filter(a -> a.contains(region.sidoName())).map(List::getFirst).findFirst().orElse(region.sidoName());
+        String canonical = canonicalProvince(first);
+        String expected = canonicalProvince(region.sidoName());
         if (!canonical.equals(expected)) {
             boolean knownProvince = ALIASES.stream().anyMatch(a -> a.contains(first))
                     || first.matches(".+(특별시|광역시|특별자치시|특별자치도|도)");

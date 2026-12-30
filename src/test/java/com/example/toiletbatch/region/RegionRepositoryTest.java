@@ -74,6 +74,19 @@ class RegionRepositoryTest {
                 WHERE a.toilet_id=1
                 """, String.class));
     }
+    @Test void explicitFillCannotRestoreWithdrawnPinEvenWhenSourceChangedAfterLookup() throws Exception {
+        jdbc.update("INSERT INTO toilet VALUES(1,'대전 유성구',NULL,NULL,NULL,'LEGACY',NULL,1)");
+        Source snapshot = repository.page(0, 100).getFirst();
+        Point candidate = new Point(new BigDecimal("36.3000000"), new BigDecimal("127.3000000"));
+        for (String source : java.util.List.of("ADMIN_CONFIRMED", "COORDINATE_REVIEW")) {
+            jdbc.update("UPDATE toilet SET coordinate_source=? WHERE toilet_id=1", source);
+            assertTrue(repository.pageWithRegions(0, 100).getFirst().protectedCoordinate());
+            assertTrue(repository.apply(result(snapshot, candidate, Status.VERIFIED, "ROAD"), true).conflict());
+            assertEquals(snapshot, repository.page(0, 100).getFirst());
+            assertNull(repository.stored(1));
+            assertEquals(source, jdbc.queryForObject("SELECT coordinate_source FROM toilet", String.class));
+        }
+    }
     @Test void invalidationUsesActualCoordinatesNotUpdatedAt() throws Exception {
         jdbc.update("INSERT INTO toilet VALUES(1,'대전 유성구',NULL,36.3,127.3,'LEGACY',NULL,1)");
         Source source = repository.page(0, 100).getFirst();

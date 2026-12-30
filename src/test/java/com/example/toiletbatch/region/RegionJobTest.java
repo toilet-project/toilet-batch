@@ -12,6 +12,20 @@ import static org.mockito.Mockito.*;
 
 class RegionJobTest {
     @TempDir Path directory;
+    @Test void explicitFillSkipsProtectedPinsBeforeCallingProvider() throws Exception {
+        RegionRepository repository = mock(RegionRepository.class);
+        RegionProvider provider = mock(RegionProvider.class);
+        Source missing = new Source(1, "동구 중앙로 197", null, null, null);
+        when(repository.pageWithRegions(0, 100)).thenReturn(List.of(new RegionRepository.Snapshot(missing, null, true)));
+        when(repository.pageWithRegions(1, 100)).thenReturn(List.of());
+        try (var journal = new RegionJournal(directory.resolve("protected.jsonl"))) {
+            var job = new RegionJob(repository, new RegionNormalizer(provider, Clock.systemUTC()), journal, Clock.systemUTC());
+            assertEquals(true, job.run(true, true, 10).get("scanComplete"));
+        }
+        verifyNoInteractions(provider);
+        verify(repository, never()).apply(any(), anyBoolean());
+    }
+
     @Test void dryRunNeverWritesDatabaseAndResumeDoesNotRepeatProviderCall() throws Exception {
         RegionRepository repository = mock(RegionRepository.class);
         RegionProvider provider = mock(RegionProvider.class);

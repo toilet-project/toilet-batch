@@ -48,6 +48,19 @@ class PublicDataChangeReviewWriterTest {
     }
 
     @Test
+    void incomingChangeOnWithdrawnPinIsRecordedOnceForReview() {
+        db.update("UPDATE toilet SET coordinate_source='COORDINATE_REVIEW',latitude=NULL,longitude=NULL");
+        var proposal = resolved("변경 도로", "변경 지번", "37.6", "127.2");
+        assertEquals(PublicDataChangeReviewWriter.Capture.RECORDED, writer.capture(key(1), proposal));
+        assertEquals(PublicDataChangeReviewWriter.Capture.RECORDED, writer.capture(key(2), proposal));
+        assertEquals(1L, count("public_data_change_review"));
+        assertEquals(2, db.queryForObject("""
+                SELECT receipt_count FROM public_data_change_review WHERE baseline_latitude IS NULL
+                    AND baseline_longitude IS NULL AND baseline_road_address='서울 도로 1' AND status='PENDING'
+                """, Integer.class));
+    }
+
+    @Test
     void repeatsOneCandidateAndReusesKeepCurrentDecision() {
         assertEquals(PublicDataChangeReviewWriter.Capture.RECORDED,
                 writer.capture(key(1), resolved("서울 도로 2", "서울 지번 2", "37.6000000", "127.2000000")));

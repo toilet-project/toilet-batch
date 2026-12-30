@@ -133,6 +133,19 @@ public class ToiletSyncWriterTest {
                 """, String.class));
         verify(normalized, times(4)).synchronize(anyString());
 
+        db.update("""
+                INSERT INTO toilet(mng_no,road_address,jibun_address,coordinate_source)
+                VALUES('R','공식 주소','원본 지번','COORDINATE_REVIEW')
+                """);
+        writer.upsertPage("execution-withdrawn", List.of(record("R")));
+        assertEquals(1L, db.queryForObject("""
+                SELECT COUNT(*) FROM toilet t JOIN toilet_translation tr ON tr.toilet_id=t.toilet_id
+                WHERE t.mng_no='R' AND t.latitude IS NULL AND t.longitude IS NULL
+                  AND t.coordinate_source='COORDINATE_REVIEW' AND t.region_revision=1
+                  AND t.road_address='공식 주소' AND t.jibun_address='원본 지번'
+                  AND tr.locale='ko' AND tr.road_address=t.road_address AND tr.jibun_address=t.jibun_address
+                """, Long.class));
+
         // H2 reports zero for an unchanged upsert; MySQL's default JDBC connection reports the matched row.
         if (!h2) {
             db.update("UPDATE toilet_translation SET updated_at='2000-01-01 00:00:00' WHERE locale='ko'");

@@ -14,12 +14,12 @@ public class ToiletSyncWriter {
             UPDATE toilet
                SET name = CASE WHEN visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN name ELSE ? END, toilet_type = ?,
                    region_revision = region_revision + CASE
-                       WHEN coordinate_source = 'ADMIN_CONFIRMED' OR visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN 0
+                       WHEN coordinate_source IN ('ADMIN_CONFIRMED','COORDINATE_REVIEW') OR visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN 0
                        WHEN (road_address = ? OR (road_address IS NULL AND ? IS NULL))
                         AND (jibun_address = ? OR (jibun_address IS NULL AND ? IS NULL)) THEN 0
                        ELSE 1 END,
-                   road_address = CASE WHEN coordinate_source = 'ADMIN_CONFIRMED' OR visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN road_address ELSE ? END,
-                   jibun_address = CASE WHEN coordinate_source = 'ADMIN_CONFIRMED' OR visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN jibun_address ELSE ? END,
+                   road_address = CASE WHEN coordinate_source IN ('ADMIN_CONFIRMED','COORDINATE_REVIEW') OR visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN road_address ELSE ? END,
+                   jibun_address = CASE WHEN coordinate_source IN ('ADMIN_CONFIRMED','COORDINATE_REVIEW') OR visibility_status IN ('HIDDEN_DUPLICATE','HIDDEN_TEMPORARY') THEN jibun_address ELSE ? END,
                    male_toilet_count = ?, male_urinal_count = ?,
                    male_disabled_toilet_count = ?, male_disabled_urinal_count = ?,
                    male_child_toilet_count = ?, male_child_urinal_count = ?,
@@ -72,7 +72,7 @@ public class ToiletSyncWriter {
             UPDATE toilet SET latitude = ?, longitude = ?, coordinate_source = ?,
                 geocoded_address_hash = ?, geocoded_at = ?, region_revision = region_revision + 1
             WHERE mng_no = ? AND latitude IS NULL AND longitude IS NULL
-                AND coordinate_source <> 'ADMIN_CONFIRMED'
+                AND coordinate_source NOT IN ('ADMIN_CONFIRMED','COORDINATE_REVIEW')
                 AND visibility_status='VISIBLE'
             """;
 
