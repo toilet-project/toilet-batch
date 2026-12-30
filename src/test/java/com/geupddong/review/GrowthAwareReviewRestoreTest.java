@@ -79,6 +79,29 @@ class GrowthAwareReviewRestoreTest {
         assertEquals(3,jdbc.queryForObject("SELECT COUNT(*) FROM toilet_review",Integer.class));
     }
 
+    @Test void replayOfPublicReviewsKeepsPrivateOwnerXpUntilThePrivateReviewIsUnlinked() {
+        jdbc.execute("ALTER TABLE toilet ADD visibility_version BIGINT DEFAULT 0");
+        jdbc.execute("ALTER TABLE toilet ADD hidden_event_id BIGINT");
+        jdbc.execute("CREATE TABLE toilet_private_access(toilet_id BIGINT PRIMARY KEY,user_id BIGINT,visibility_version BIGINT)");
+        jdbc.execute("CREATE TABLE toilet_visibility_event(event_id BIGINT PRIMARY KEY,toilet_id BIGINT,action VARCHAR(24),previous_version BIGINT,occurred_at DATETIME)");
+        jdbc.update("INSERT INTO toilet_visibility_event VALUES(9,2,'HIDE_PRIVATE',0,'2026-10-06 00:00:00')");
+        jdbc.update("INSERT INTO toilet_private_access VALUES(2,1,1)");
+        jdbc.update("UPDATE toilet SET visibility_status='HIDDEN_PRIVATE',visibility_version=1,hidden_event_id=9 WHERE toilet_id=2");
+        journal.ensureRecorded(FIRST);journal.ensureRecorded(DUPLICATE);
+        assertEquals(2,restore.replay(journal.snapshot(),true).unlinked());
+        assertEquals(30L,GrowthLedger.totalXp(jdbc,1));
+        assertEquals(List.of(OTHER),jdbc.queryForList("SELECT review_key FROM growth_review_evidence",String.class));
+        int events=jdbc.queryForObject("SELECT COUNT(*) FROM growth_xp_event",Integer.class);
+        assertEquals(0,restore.replay(journal.snapshot(),true).unlinked());
+        assertEquals(events,jdbc.queryForObject("SELECT COUNT(*) FROM growth_xp_event",Integer.class));
+        assertEquals(30L,GrowthLedger.totalXp(jdbc,1));
+        journal.ensureRecorded(OTHER);
+        assertEquals(1,restore.replay(journal.snapshot(),true).unlinked());
+        assertEquals(0L,GrowthLedger.totalXp(jdbc,1));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM growth_review_evidence",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM growth_award WHERE award_key IS NOT NULL",Integer.class));
+    }
+
     @Test void alreadyAnonymousRowsAndMissingReviewRowsStillScrubStaleEvidence() {
         jdbc.update("UPDATE toilet_review SET author_user_id=NULL,author_detached=TRUE WHERE review_id=1");
         jdbc.update("DELETE FROM toilet_review_submission WHERE review_id IN (1,2)");
