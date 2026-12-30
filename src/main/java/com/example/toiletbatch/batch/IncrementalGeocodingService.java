@@ -2,6 +2,7 @@ package com.example.toiletbatch.batch;
 
 import com.example.toiletbatch.geocoding.Coordinate;
 import com.example.toiletbatch.geocoding.KakaoAddressGeocodingClient;
+import com.example.toiletbatch.geocoding.KakaoAddressGeocodingClient.Lookup;
 import com.example.toiletbatch.publicdata.PublicRestroomRecord;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -22,7 +23,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 class IncrementalGeocodingService {
 
     private static final Logger log = LoggerFactory.getLogger(IncrementalGeocodingService.class);
-    private static final String ADMIN_CONFIRMED = "ADMIN_CONFIRMED";
     private static final String GEOCODE_FAILED = "GEOCODE_FAILED";
 
     private final ToiletCoordinateMetadataRepository metadataRepository;
@@ -60,7 +60,7 @@ class IncrementalGeocodingService {
         }
 
         Optional<CoordinateMetadata> metadata = Optional.ofNullable(metadataByNumber.get(record.managementNumber()));
-        if (metadata.filter(value -> ADMIN_CONFIRMED.equals(value.source())).isPresent()) {
+        if (metadata.filter(value -> Coordinate.protectedSource(value.source())).isPresent()) {
             return preserve(record, metadata.orElseThrow());
         }
         if (metadata.isPresent() && !requiresGeocoding(record, metadata.get())) {
@@ -70,13 +70,15 @@ class IncrementalGeocodingService {
         String addressHash = addressHash(record.roadAddress(), record.jibunAddress());
         LocalDateTime attemptedAt = LocalDateTime.now(clock);
         try {
-            Optional<Coordinate> roadCoordinate = geocodeIfPresent(record.roadAddress());
-            if (roadCoordinate.isPresent()) {
-                return resolved(record, roadCoordinate.get(), "GEOCODED_ROAD", addressHash, attemptedAt);
+            Lookup road = geocodeIfPresent(record.roadAddress(), record.jibunAddress());
+            if (road.coordinate().isPresent()) {
+                return resolved(record, road.coordinate().get(), "GEOCODED_ROAD", addressHash, attemptedAt);
             }
-            Optional<Coordinate> jibunCoordinate = geocodeIfPresent(record.jibunAddress());
-            if (jibunCoordinate.isPresent()) {
-                return resolved(record, jibunCoordinate.get(), "GEOCODED_JIBUN", addressHash, attemptedAt);
+            if (road.noResults() && !normalize(record.roadAddress()).equals(normalize(record.jibunAddress()))) {
+                Lookup jibun = geocodeIfPresent(record.jibunAddress(), record.roadAddress());
+                if (jibun.coordinate().isPresent()) {
+                    return resolved(record, jibun.coordinate().get(), "GEOCODED_JIBUN", addressHash, attemptedAt);
+                }
             }
         } catch (RuntimeException exception) {
             log.warn("공중화장실 {}의 주소 지오코딩에 실패했습니다: {}", record.managementNumber(), exception.getMessage());
@@ -99,8 +101,8 @@ class IncrementalGeocodingService {
         return metadata.latitude() == null && metadata.longitude() == null;
     }
 
-    private Optional<Coordinate> geocodeIfPresent(String address) {
-        return StringUtils.hasText(address) ? geocodingClient.geocode(address) : Optional.empty();
+    private Lookup geocodeIfPresent(String address, String companionAddress) {
+        return StringUtils.hasText(address) ? geocodingClient.lookupUnique(address, companionAddress) : Lookup.EMPTY;
     }
 
     private ResolvedRestroomRecord preserve(PublicRestroomRecord record, CoordinateMetadata metadata) {

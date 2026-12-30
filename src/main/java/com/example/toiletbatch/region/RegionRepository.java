@@ -1,5 +1,6 @@
 package com.example.toiletbatch.region;
 
+import com.example.toiletbatch.geocoding.Coordinate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import javax.sql.DataSource;
 import java.sql.*;
@@ -38,10 +39,10 @@ public final class RegionRepository {
             }
         }
     }
-    public record Snapshot(Source source, Result result) { }
+    public record Snapshot(Source source, Result result, boolean protectedCoordinate) { }
     public List<Snapshot> pageWithRegions(long after, int size) throws Exception {
         try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
-                SELECT t.toilet_id, t.road_address, t.jibun_address, t.latitude, t.longitude, h.result_json
+                SELECT t.toilet_id, t.road_address, t.jibun_address, t.latitude, t.longitude, t.coordinate_source, h.result_json
                 FROM toilet t
                 LEFT JOIN toilet_region_assignment a ON a.toilet_id=t.toilet_id
                     AND a.source_revision=t.region_revision
@@ -53,7 +54,8 @@ public final class RegionRepository {
                 List<Snapshot> rows = new ArrayList<>();
                 while (rs.next()) {
                     String payload = rs.getString("result_json");
-                    rows.add(new Snapshot(source(rs), payload == null ? null : json.readValue(payload, Result.class)));
+                    rows.add(new Snapshot(source(rs), payload == null ? null : json.readValue(payload, Result.class),
+                            Coordinate.protectedSource(rs.getString("coordinate_source"))));
                 }
                 return rows;
             }
@@ -98,9 +100,16 @@ public final class RegionRepository {
             boolean auto = c.getAutoCommit(); c.setAutoCommit(false);
             try {
                 Source current;
-                try (var s = c.prepareStatement("SELECT " + SOURCE_COLUMNS + " FROM toilet WHERE toilet_id = ? FOR UPDATE")) {
+                try (var s = c.prepareStatement("SELECT " + SOURCE_COLUMNS + ", coordinate_source FROM toilet WHERE toilet_id = ? FOR UPDATE")) {
                     s.setLong(1, result.source().toiletId());
-                    try (var rs = s.executeQuery()) { current = rs.next() ? source(rs) : null; }
+                    try (var rs = s.executeQuery()) {
+                        current = rs.next() ? source(rs) : null;
+                        // An administrator may have withdrawn an unsafe pin since the candidate lookup.
+                        if (current != null && current.missing() && fillMissing
+                                && Coordinate.protectedSource(rs.getString("coordinate_source"))) {
+                            c.rollback(); return new Applied(true, false, result);
+                        }
+                    }
                 }
                 if (current == null || !current.hash().equals(result.source().hash())) {
                     c.rollback(); return new Applied(true, false, result);

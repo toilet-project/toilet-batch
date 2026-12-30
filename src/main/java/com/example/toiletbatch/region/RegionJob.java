@@ -26,11 +26,15 @@ public final class RegionJob {
         try (AutoCloseable ignored = apply ? repository.lock() : () -> { }) {
             outer: while (true) {
                 var page = apply ? repository.pageWithRegions(after, 100) : repository.page(after, 100).stream()
-                        .map(s -> new RegionRepository.Snapshot(s, journal.get(s.toiletId()))).toList();
+                        .map(s -> new RegionRepository.Snapshot(s, journal.get(s.toiletId()), false)).toList();
                 if (page.isEmpty()) { report.put("scanComplete", true); break; }
                 for (var snapshot : page) {
                     Source source = snapshot.source();
                     after = source.toiletId(); increment(counts, "scanned");
+                    if (fillMissing && source.missing() && snapshot.protectedCoordinate()) {
+                        increment(counts, "protectedSkipped");
+                        continue;
+                    }
                     Result stored = snapshot.result();
                     if (fresh(stored, source, clock.millis())) { increment(counts, "checkpointSkipped"); continue; }
                     Result cached = journal.get(source.toiletId());

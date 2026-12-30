@@ -1,5 +1,6 @@
 package com.example.toiletbatch.batch;
 
+import com.example.toiletbatch.geocoding.Coordinate;
 import com.example.toiletbatch.publicdata.PublicRestroomRecord;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -32,7 +33,7 @@ class PublicDataChangeReviewWriter {
     Capture capture(String executionKey, ResolvedRestroomRecord resolved) {
         PublicRestroomRecord proposal = resolved.restroom();
         Optional<Snapshot> existing = snapshot(proposal.managementNumber());
-        if (existing.isEmpty() || (!"ADMIN_CONFIRMED".equals(existing.get().coordinateSource()) && existing.get().hiddenEventId()==null))
+        if (existing.isEmpty() || (!Coordinate.protectedSource(existing.get().coordinateSource()) && existing.get().hiddenEventId()==null))
             return Capture.NOT_PROTECTED;
 
         Snapshot current = existing.get();

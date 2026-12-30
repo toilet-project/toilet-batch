@@ -29,16 +29,18 @@ public class KakaoAddressGeocodingClient {
         this.objectMapper = objectMapper;
     }
 
-    public Optional<Coordinate> geocode(String address) {
-        return request(address, false);
+    /** Only an explicit zero-result response allows a second search with the parcel address. */
+    public record Lookup(Optional<Coordinate> coordinate, boolean noResults) {
+        public static final Lookup EMPTY = new Lookup(Optional.empty(), true);
+        public static final Lookup REJECTED = new Lookup(Optional.empty(), false);
     }
 
     /** Normalization must not silently pick the first of several address candidates. */
     public Optional<Coordinate> geocodeUnique(String address) {
-        return request(address, true);
+        return lookupUnique(address, null).coordinate();
     }
 
-    private Optional<Coordinate> request(String address, boolean unique) {
+    public Lookup lookupUnique(String address, String companionAddress) {
         if (!StringUtils.hasText(properties.restApiKey())) {
             throw new IllegalStateException("KAKAO_REST_API_KEY 환경 변수가 설정되지 않았습니다.");
         }
@@ -56,24 +58,26 @@ public class KakaoAddressGeocodingClient {
                 .retrieve()
                 .body(String.class);
 
-        return parseFirstCoordinate(response, unique);
+        return parseUnique(response, address, companionAddress);
     }
 
-    private Optional<Coordinate> parseFirstCoordinate(String response, boolean unique) {
+    Lookup parseUnique(String response, String address, String companionAddress) {
         try {
             JsonNode root = objectMapper.readTree(response);
             JsonNode documents = root.path("documents");
-            if (!documents.isArray() || documents.isEmpty()) {
-                return Optional.empty();
-            }
-            if (unique && (documents.size() != 1 || root.path("meta").path("total_count").asInt(-1) != 1)) {
-                return Optional.empty();
-            }
+            JsonNode total = root.path("meta").path("total_count");
+            if (!documents.isArray() || !total.isIntegralNumber() || !total.canConvertToInt()) return Lookup.REJECTED;
+            if (total.intValue() == 0 && documents.isEmpty()) return Lookup.EMPTY;
+            if (total.intValue() != 1 || documents.size() != 1) return Lookup.REJECTED;
             JsonNode document = documents.get(0);
-            return Optional.of(new Coordinate(
-                    new BigDecimal(document.path("y").asText()),
-                    new BigDecimal(document.path("x").asText())
-            ));
+            if (!KoreanAddressMatch.matches(address, companionAddress, document)) return Lookup.REJECTED;
+            BigDecimal latitude = new BigDecimal(document.path("y").asText());
+            BigDecimal longitude = new BigDecimal(document.path("x").asText());
+            // Public restroom coordinates must be in Korea, even when the response claims a matching name.
+            if (latitude.compareTo(BigDecimal.valueOf(33)) < 0 || latitude.compareTo(BigDecimal.valueOf(39)) > 0
+                    || longitude.compareTo(BigDecimal.valueOf(124)) < 0 || longitude.compareTo(BigDecimal.valueOf(132)) > 0)
+                return Lookup.REJECTED;
+            return new Lookup(Optional.of(new Coordinate(latitude, longitude)), false);
         } catch (JsonProcessingException | NumberFormatException exception) {
             throw new IllegalStateException("카카오 주소 지오코딩 응답을 해석하지 못했습니다.", exception);
         }
